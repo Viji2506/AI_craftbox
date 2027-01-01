@@ -1,0 +1,152 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root,
+html.dark {
+  color-scheme: dark;
+  --craft-bg: #090a12;
+  --craft-panel: #111322;
+  --craft-card: #171a2d;
+  --craft-elevated: #1e223a;
+  --craft-border: #2c3254;
+}
+
+html.light {
+  color-scheme: light;
+  --craft-bg: #f3f5fb;
+  --craft-panel: #ffffff;
+  --craft-card: #f8fafc;
+  --craft-elevated: #e8edfa;
+  --craft-border: #cbd5e1;
+}
+
+body {
+  background-color: var(--craft-bg);
+  color: #f8fafc;
+  font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  overflow-x: hidden;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+html.light body {
+  color: #0f172a;
+}
+
+/* Night mode legibility boost for muted text */
+html.dark .text-slate-400 {
+  color: #cbd5e1;
+}
+
+html.dark .text-slate-500 {
+  color: #94a3b8;
+}
+
+html.dark input::placeholder,
+html.dark textarea::placeholder {
+  color: #94a3b8;
+}
+
+/* Day mode high-contrast overrides without breaking solid accent buttons */
+html.light .text-white:not([class*="bg-indigo-600"]):not([class*="bg-emerald-600"]):not([class*="bg-amber-600"]):not([class*="bg-purple-600"]):not([class*="from-indigo-600"]):not([class*="from-purple-600"]):not([class*="from-emerald-600"]) {
+  color: #0f172a;
+}
+
+html.light .text-slate-100 {
+  color: #0f172a;
+}
+
+html.light .text-slate-200 {
+  color: #1e293b;
+}
+
+html.light .text-slate-300 {
+  color: #334155;
+}
+
+html.light .text-slate-400,
+html.light .text-slate-500 {
+  color: #475569;
+}
+
+html.light input::placeholder,
+html.light textarea::placeholder {
+  color: #64748b;
+}
+
+html.light .text-indigo-100,
+html.light .text-indigo-200,
+html.light .text-indigo-300,
+html.light .text-indigo-400 {
+  color: #3730a3;
+}
+
+html.light .text-purple-100,
+html.light .text-purple-200,
+html.light .text-purple-300,
+html.light .text-purple-400 {
+  color: #5b21b6;
+}
+
+html.light .text-emerald-200,
+html.light .text-emerald-300,
+html.light .text-emerald-400 {
+  color: #047857;
+}
+
+html.light .text-amber-100\/90,
+html.light .text-amber-200,
+html.light .text-amber-300,
+html.light .text-amber-400 {
+  color: #b45309;
+}
+
+html.light .text-rose-200,
+html.light .text-rose-300,
+html.light .text-rose-400 {
+  color: #be123c;
+}
+
+html.light .text-sky-200,
+html.light .text-sky-300,
+html.light .text-sky-400 {
+  color: #0369a1;
+}
+
+html.light .bg-slate-700\/60 {
+  background-color: #e2e8f0;
+}
+
+html.light .border-white\/20,
+html.light .border-white\/25 {
+  border-color: rgba(15, 23, 42, 0.22);
+}
+
+html.light .bg-indigo-600.text-white,
+html.light .bg-emerald-600.text-white,
+html.light .bg-amber-600.text-white,
+html.light .bg-purple-600.text-white,
+html.light [class*="from-indigo-600"].text-white,
+html.light [class*="from-purple-600"].text-white,
+html.light [class*="from-emerald-600"].text-white {
+  color: #ffffff;
+}
+
+/* Custom sleek scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--craft-bg);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--craft-border);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #4f46e5;
+}
