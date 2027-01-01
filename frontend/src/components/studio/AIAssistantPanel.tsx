@@ -44,9 +44,24 @@ interface AIAssistantPanelProps {
   materialList: MaterialItemNeed[];
   steps: string[];
   projectId?: string;
-  onApplySuggestion: (card: AISuggestionCard) => void;
-  onApplyGuideStep: (plan: GuidedBuildPlan, step: GuidedBuildStep, mode: "append" | "all") => void;
+  onApplySuggestion: (card: AISuggestionCard, mode?: "replace" | "append") => void;
+  onApplyGuideStep: (
+    plan: GuidedBuildPlan,
+    step: GuidedBuildStep,
+    mode: "append" | "all",
+    keepExisting?: boolean
+  ) => void;
   onSelectTool: (tool: ToolMode) => void;
+}
+
+function wantsCompositePlacement(text: string, nodes: SceneNode[]): boolean {
+  if (nodes.length === 0) return false;
+  const hasVessel = nodes.some((n) => n.kind === "vase" || n.kind === "pot" || n.kind === "bowl");
+  if (/\b(over|onto|on top|into|inside|add|place|put)\b/i.test(text)) return true;
+  if (hasVessel && /\b(flower|rose|lily|lotus|sunflower|blossom|bouquet|butterfly|plant)\b/i.test(text)) {
+    return true;
+  }
+  return false;
 }
 
 function compressReferenceImage(file: File, maxDim = 768): Promise<string> {
@@ -111,6 +126,7 @@ export function AIAssistantPanel({
   const [guidePlan, setGuidePlan] = useState<GuidedBuildPlan | null>(null);
   const [activeStepIdx, setActiveStepIdx] = useState(0);
   const [completedSteps, setCompletedSteps] = useState<number[]>([]);
+  const [keepExistingOnGuide, setKeepExistingOnGuide] = useState(true);
   const [guideLoading, setGuideLoading] = useState(false);
   const [coachFeedback, setCoachFeedback] = useState<{
     feedback: string;
@@ -160,11 +176,14 @@ export function AIAssistantPanel({
         return;
       }
       const plan = res.data.plan;
+      const keepExisting =
+        currentNodes.length > 0 &&
+        (keepExistingOnGuide || wantsCompositePlacement(guideGoal.trim(), currentNodes));
       setGuidePlan(plan);
       setActiveStepIdx(0);
       if (plan.steps.length > 0) {
         const firstStep = plan.steps[0];
-        onApplyGuideStep(plan, firstStep, "append");
+        onApplyGuideStep(plan, firstStep, "append", keepExisting);
         onSelectTool(firstStep.suggestedTool);
         setCompletedSteps([firstStep.stepNumber]);
       } else {
@@ -247,6 +266,7 @@ export function AIAssistantPanel({
           intent: factors.intent,
           variationSeed: variationSeed + seedOffset,
           stream: false,
+          currentNodes: currentNodes.slice(0, 40),
           projectId,
           history: recentHistory,
         }),
@@ -322,7 +342,7 @@ export function AIAssistantPanel({
       };
       onMessagesChange((prev) => [...prev, assistantMsg]);
       // Automatically apply direct modification suggestions to the 3D viewport so beginners see immediate results
-      onApplySuggestion(res.data.suggestion);
+      onApplySuggestion(res.data.suggestion, "replace");
     } finally {
       setLoading(false);
     }
@@ -362,7 +382,13 @@ export function AIAssistantPanel({
     msgId: string,
     cardId: string,
     status: "accepted" | "edited" | "rejected",
-    edits?: { title?: string; note?: string; colorHex?: string; applyAfterEdit?: boolean }
+    edits?: {
+      title?: string;
+      note?: string;
+      colorHex?: string;
+      applyAfterEdit?: boolean;
+      applyMode?: "replace" | "append";
+    }
   ) {
     const existingCard = messages
       .find((m) => m.id === msgId)
@@ -383,7 +409,7 @@ export function AIAssistantPanel({
     );
 
     if ((status === "accepted" || edits?.applyAfterEdit) && appliedCard) {
-      onApplySuggestion(appliedCard);
+      onApplySuggestion(appliedCard, edits?.applyMode ?? "replace");
     }
   }
 
@@ -502,6 +528,18 @@ export function AIAssistantPanel({
                 <ImagePlus className="h-3.5 w-3.5 text-indigo-400" />
                 Post / Upload Reference Image (or Ctrl+V)
               </button>
+            )}
+
+            {currentNodes.length > 0 && (
+              <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] text-emerald-200">
+                <input
+                  type="checkbox"
+                  checked={keepExistingOnGuide}
+                  onChange={(e) => setKeepExistingOnGuide(e.target.checked)}
+                  className="h-3.5 w-3.5 accent-emerald-500"
+                />
+                <span>Keep current 3D model &amp; build on top</span>
+              </label>
             )}
 
             <div className="flex gap-1.5">
@@ -745,7 +783,10 @@ export function AIAssistantPanel({
                         <button
                           type="button"
                           onClick={() => {
-                            onApplyGuideStep(guidePlan, step, "all");
+                            const keepExisting =
+                              currentNodes.length > 0 &&
+                              (keepExistingOnGuide || wantsCompositePlacement(guideGoal.trim(), currentNodes));
+                            onApplyGuideStep(guidePlan, step, "all", keepExisting);
                             setCompletedSteps(guidePlan.steps.map((s) => s.stepNumber));
                           }}
                           className="text-[11px] font-semibold text-indigo-300 hover:underline"
@@ -970,6 +1011,12 @@ export function AIAssistantPanel({
                                 note: editNote || "Custom designer edit",
                                 colorHex: editColor,
                                 applyAfterEdit: true,
+                                applyMode:
+                                  currentNodes.length > 0 &&
+                                  !card.id.startsWith("mod-") &&
+                                  wantsCompositePlacement(lastPrompt, currentNodes)
+                                    ? "append"
+                                    : "replace",
                               });
                               setEditingCardId(null);
                             }}
@@ -982,14 +1029,44 @@ export function AIAssistantPanel({
                     )}
 
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => updateCardStatus(msg.id, card.id, "accepted")}
-                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500"
-                      >
-                        <Check className="h-3 w-3" />
-                        Accept & Build in 3D
-                      </button>
+                      {currentNodes.length > 0 && !card.id.startsWith("mod-") ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateCardStatus(msg.id, card.id, "accepted", { applyMode: "append" })
+                            }
+                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500"
+                          >
+                            <Check className="h-3 w-3" />
+                            + Add onto Current 3D
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateCardStatus(msg.id, card.id, "accepted", { applyMode: "replace" })
+                            }
+                            className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-2 py-1 text-[11px] font-medium text-indigo-200 hover:bg-indigo-500/25"
+                          >
+                            Replace Scene
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateCardStatus(msg.id, card.id, "accepted", {
+                              applyMode: wantsCompositePlacement(lastPrompt, currentNodes) && !card.id.startsWith("mod-")
+                                ? "append"
+                                : "replace",
+                            })
+                          }
+                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500"
+                        >
+                          <Check className="h-3 w-3" />
+                          Accept & Build in 3D
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => {

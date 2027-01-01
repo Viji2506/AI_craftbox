@@ -467,16 +467,62 @@ function StudioInner() {
     setCameraPreset((prev) => ({ pos, target, seq: (prev?.seq ?? 0) + 1 }));
   }
 
+  function mergeNodesOntoScene(existingNodes: SceneNode[], incomingNodes: SceneNode[]): SceneNode[] {
+    const stampPrefix = Date.now().toString(36);
+    if (existingNodes.length === 0) {
+      return incomingNodes.map((n, idx) => ({ ...n, id: `${n.id}-${stampPrefix}-${idx}` }));
+    }
+
+    const vessel = existingNodes.find(
+      (n) => n.kind === "vase" || n.kind === "pot" || n.kind === "bowl"
+    );
+    const hasVessel = Boolean(vessel);
+    const topY = vessel
+      ? vessel.position[1] +
+        (vessel.kind === "vase" ? 0.72 : vessel.kind === "pot" ? 0.65 : 0.35) * vessel.scale[1]
+      : existingNodes.reduce((acc, n) => Math.max(acc, n.position[1] + 0.45 * n.scale[1]), 0);
+
+    const incomingHasVessel = incomingNodes.some(
+      (n) => n.kind === "vase" || n.kind === "pot" || n.kind === "bowl"
+    );
+    const nonStemIncoming = incomingNodes.filter((n) => n.kind !== "stem");
+    const refNodes = nonStemIncoming.length > 0 ? nonStemIncoming : incomingNodes;
+    const minMainY = refNodes.reduce((min, n) => Math.min(min, n.position[1]), Infinity);
+
+    const needsAnchor = !incomingHasVessel && minMainY < topY - 0.05;
+    const scaleMult = needsAnchor ? (hasVessel ? 0.78 : 0.85) : 1;
+    const yOffset = needsAnchor ? topY + (hasVessel ? 0.28 : 0.35) : 0;
+
+    const placed = incomingNodes.map((n, idx) => ({
+      ...n,
+      id: `${n.id}-${stampPrefix}-${idx}`,
+      position: [
+        Number((n.position[0] * scaleMult).toFixed(3)),
+        Number((n.position[1] * scaleMult + yOffset).toFixed(3)),
+        Number((n.position[2] * scaleMult).toFixed(3)),
+      ] as [number, number, number],
+      scale: [
+        Number((n.scale[0] * scaleMult).toFixed(3)),
+        Number((n.scale[1] * scaleMult).toFixed(3)),
+        Number((n.scale[2] * scaleMult).toFixed(3)),
+      ] as [number, number, number],
+    }));
+
+    return [...existingNodes, ...placed];
+  }
+
   function handleApplyGuideStep(
     plan: GuidedBuildPlan,
     step: GuidedBuildStep,
-    mode: "append" | "all"
+    mode: "append" | "all",
+    keepExisting = false
   ) {
     const rawNodes =
       mode === "all" ? plan.steps.flatMap((s) => s.nodesToAdd) : step.nodesToAdd;
+    const stamp = Date.now().toString(36);
     const stamped = rawNodes.map((n, idx) => ({
       ...n,
-      id: `${n.id}-${Date.now().toString(36)}-${idx}`,
+      id: `${n.id}-${stamp}-${idx}`,
     }));
 
     const isFreshPlanStart =
@@ -484,14 +530,24 @@ function StudioInner() {
 
     commitScene((prev) => ({
       ...prev,
-      nodes: isFreshPlanStart ? stamped : [...prev.nodes, ...stamped],
+      nodes:
+        isFreshPlanStart && !keepExisting
+          ? stamped
+          : isFreshPlanStart && keepExisting
+            ? mergeNodesOntoScene(prev.nodes, rawNodes)
+            : [...prev.nodes, ...stamped],
     }));
 
     setActiveGuidePlanId(plan.id);
-    setMaterialSlug(plan.materialSlug);
-    setTitle(plan.projectTitle);
-    setMaterialList(plan.materialList);
-    setSteps(plan.steps.map((s) => `${s.title}: ${s.instruction}`));
+    if (!keepExisting) {
+      setMaterialSlug(plan.materialSlug);
+      setTitle(plan.projectTitle);
+      setMaterialList(plan.materialList);
+      setSteps(plan.steps.map((s) => `${s.title}: ${s.instruction}`));
+    } else {
+      setMaterialList((prev) => [...prev, ...plan.materialList]);
+      setSteps((prev) => [...prev, ...plan.steps.map((s) => `${s.title}: ${s.instruction}`)]);
+    }
     const focusNode = stamped.find(isPrimaryCraftPart) ?? stamped[0];
     if (focusNode) {
       setSelectedNodeId(focusNode.id);
@@ -499,9 +555,9 @@ function StudioInner() {
     }
     showToast(
       mode === "all"
-        ? `Built all ${plan.steps.length} guided steps in 3D`
+        ? `${keepExisting ? "Added" : "Built"} all ${plan.steps.length} guided steps in 3D`
         : isFreshPlanStart
-          ? `Started Step ${step.stepNumber}: ${step.title}`
+          ? `${keepExisting ? "Added" : "Started"} Step ${step.stepNumber}: ${step.title}`
           : `Added Step ${step.stepNumber}: ${step.title}`
     );
   }
@@ -553,19 +609,32 @@ function StudioInner() {
     });
   }
 
-  function handleApplySuggestion(card: AISuggestionCard) {
+  function handleApplySuggestion(card: AISuggestionCard, mode: "replace" | "append" = "replace") {
+    const shouldAppend = mode === "append" && scene.nodes.length > 0;
+    const nextNodes = shouldAppend
+      ? mergeNodesOntoScene(scene.nodes, card.scenePatch)
+      : card.scenePatch;
     const nextScene: SceneData = {
       ...scene,
-      nodes: card.scenePatch,
+      nodes: nextNodes,
     };
     commitScene(() => nextScene);
-    setMaterialSlug(card.materialSlug);
-    setMaterialList(card.materialList);
-    setSteps(card.steps);
-    setTitle(card.title);
+    if (!shouldAppend) {
+      setMaterialSlug(card.materialSlug);
+      setMaterialList(card.materialList);
+      setSteps(card.steps);
+      setTitle(card.title);
+    } else {
+      setMaterialList((prev) => [...prev, ...card.materialList]);
+      setSteps((prev) => [...prev, ...card.steps]);
+      if (title === "Untitled Craft") setTitle(card.title);
+    }
     setActiveGuidePlanId(null);
     const primary = card.scenePatch.find(isPrimaryCraftPart) ?? card.scenePatch[0];
-    setSelectedNodeId(primary?.id ?? null);
+    const focusId = shouldAppend
+      ? nextNodes.find((n) => n.name === primary?.name)?.id ?? nextNodes[nextNodes.length - 1]?.id ?? null
+      : primary?.id ?? null;
+    setSelectedNodeId(focusId);
     if (primary) {
       setPaintColor(primary.color);
     }
@@ -575,11 +644,15 @@ function StudioInner() {
       label: `v${versions.length + 1} ${card.title.slice(0, 22)}`,
       timestamp: new Date().toISOString(),
       scene: nextScene,
-      materialSlug: card.materialSlug,
-      note: `Applied AI suggestion (${card.status})`,
+      materialSlug: shouldAppend ? materialSlug : card.materialSlug,
+      note: `${shouldAppend ? "Added onto existing model" : "Applied AI suggestion"} (${card.status})`,
     };
     setVersions((prev) => [...prev, snap]);
-    showToast(`Applied "${card.title}" to 3D viewport`);
+    showToast(
+      shouldAppend
+        ? `Added "${card.title}" onto your 3D model`
+        : `Applied "${card.title}" to 3D viewport`
+    );
   }
 
   function handleLoadTemplate(tplId: string) {

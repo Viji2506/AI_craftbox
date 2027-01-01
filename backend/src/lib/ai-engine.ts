@@ -23,6 +23,7 @@ interface SuggestInput {
   material: MaterialDTO;
   knowledge: KnowledgeEntryDTO[];
   factors: StructuredCraftFactors;
+  currentNodes?: SceneNode[];
   variationSeed?: number;
   history?: Array<{ role: string; content: string }>;
 }
@@ -50,6 +51,56 @@ interface ModifyOutput {
 
 function uid(prefix: string): string {
   return `${prefix}-${Math.random().toString(36).slice(2, 9)}`;
+}
+
+function getSceneTopAnchor(nodes: SceneNode[]): { hasVessel: boolean; topY: number } {
+  const vessel = nodes.find((n) => n.kind === "vase" || n.kind === "pot" || n.kind === "bowl");
+  if (vessel) {
+    const heightFactor = vessel.kind === "vase" ? 0.72 : vessel.kind === "pot" ? 0.65 : 0.35;
+    return {
+      hasVessel: true,
+      topY: vessel.position[1] + heightFactor * vessel.scale[1],
+    };
+  }
+  const maxY = nodes.reduce((acc, n) => Math.max(acc, n.position[1] + 0.45 * n.scale[1]), 0);
+  return { hasVessel: false, topY: maxY };
+}
+
+function anchorIncomingNodes(existingNodes: SceneNode[], incomingNodes: SceneNode[]): SceneNode[] {
+  if (existingNodes.length === 0 || incomingNodes.length === 0) return incomingNodes;
+
+  const { hasVessel, topY } = getSceneTopAnchor(existingNodes);
+  const incomingHasVessel = incomingNodes.some(
+    (n) => n.kind === "vase" || n.kind === "pot" || n.kind === "bowl"
+  );
+  if (incomingHasVessel) return incomingNodes;
+
+  const nonStemIncoming = incomingNodes.filter((n) => n.kind !== "stem");
+  const refNodes = nonStemIncoming.length > 0 ? nonStemIncoming : incomingNodes;
+  const minMainY = refNodes.reduce((min, n) => Math.min(min, n.position[1]), Infinity);
+
+  // Skip re-shifting if incoming parts are already positioned above the existing rim/top
+  if (minMainY >= topY - 0.05) {
+    return incomingNodes;
+  }
+
+  const scaleMult = hasVessel ? 0.78 : 0.85;
+  const yOffset = topY + (hasVessel ? 0.28 : 0.35);
+
+  return incomingNodes.map((n) => ({
+    ...n,
+    id: uid("placed"),
+    position: [
+      Number((n.position[0] * scaleMult).toFixed(3)),
+      Number((n.position[1] * scaleMult + yOffset).toFixed(3)),
+      Number((n.position[2] * scaleMult).toFixed(3)),
+    ],
+    scale: [
+      Number((n.scale[0] * scaleMult).toFixed(3)),
+      Number((n.scale[1] * scaleMult).toFixed(3)),
+      Number((n.scale[2] * scaleMult).toFixed(3)),
+    ],
+  }));
 }
 
 function buildSystemPrompt(material: MaterialDTO, knowledge: KnowledgeEntryDTO[]): string {
@@ -94,8 +145,30 @@ function buildSystemPrompt(material: MaterialDTO, knowledge: KnowledgeEntryDTO[]
   ].join("\n");
 }
 
+const ALL_SHAPES: ShapeKind[] = [
+  "petal",
+  "leaf",
+  "stem",
+  "pot",
+  "bowl",
+  "vase",
+  "sphere",
+  "cylinder",
+  "torus",
+  "cone",
+  "box",
+  "paper-fold",
+  "lantern",
+  "extrusion",
+];
+
 function clampShape(kind: string, compatible: ShapeKind[]): ShapeKind {
-  if (compatible.includes(kind as ShapeKind)) return kind as ShapeKind;
+  const clean = kind.trim().toLowerCase();
+  if (ALL_SHAPES.includes(clean as ShapeKind)) return clean as ShapeKind;
+  if (clean.includes("cube") || clean.includes("rect")) return "box";
+  if (clean.includes("ring") || clean.includes("handle") || clean.includes("donut")) return "torus";
+  if (clean.includes("ball") || clean.includes("orb")) return "sphere";
+  if (clean.includes("tube") || clean.includes("disc")) return "cylinder";
   return compatible[0] ?? "cylinder";
 }
 
@@ -770,7 +843,9 @@ function buildFallbackSuggestions(input: SuggestInput): AISuggestionCard[] {
   // 4. Lily / Flower / Wedding Bouquet
   if (/lily|flower|petal|bouquet|wedding|blossom|floral|centerpiece/.test(text)) {
     const petalHex = explicitHex || (variationSeed % 3 === 1 ? "#f4a6b8" : "#f8f4ec");
-    const isCenterpiece = /bouquet|centerpiece|vase|table/.test(text) || variationSeed % 3 === 2;
+    const isCenterpiece =
+      !input.currentNodes?.some((n) => n.kind === "vase" || n.kind === "pot" || n.kind === "bowl") &&
+      (/bouquet|centerpiece|vase|table/.test(text) || variationSeed % 3 === 2);
     return [
       {
         id: uid("sug"),
@@ -1050,15 +1125,33 @@ function buildFallbackSuggestions(input: SuggestInput): AISuggestionCard[] {
 
 export async function generateCraftSuggestions(input: SuggestInput): Promise<SuggestOutput> {
   const sys = buildSystemPrompt(input.material, input.knowledge);
+  const existingNodes = input.currentNodes ?? [];
+  const hasExisting = existingNodes.length > 0;
+  const { hasVessel, topY } = hasExisting ? getSceneTopAnchor(existingNodes) : { hasVessel: false, topY: 0 };
+  const wantsPlacement =
+    hasExisting &&
+    (/\b(over|onto|on top|into|inside|add|place|put)\b/i.test(input.prompt) ||
+      (hasVessel && /\b(flower|rose|lily|lotus|sunflower|blossom|bouquet|butterfly|plant)\b/i.test(input.prompt)));
+
   const userPrompt = JSON.stringify({
     request: input.prompt,
     factors: input.factors,
+    existingCanvas: hasExisting
+      ? {
+          partCount: existingNodes.length,
+          hasVessel,
+          topAnchorY: Number(topY.toFixed(2)),
+          parts: existingNodes.slice(0, 12).map((n) => ({ name: n.name, kind: n.kind, y: n.position[1] })),
+        }
+      : undefined,
     recentConversation: (input.history || []).slice(-4),
     variationSeed: input.variationSeed ?? 0,
     designRequirements: [
       "Return 2 distinct ranked craft concepts.",
       "Each suggestion's scenePatch MUST contain 5 to 9 physically connected SceneNode parts forming an accurate, recognizable 3D craft silhouette (base, main body, and crafted details).",
-      "Use exact anchor math from the system prompt so parts connect cleanly without floating.",
+      wantsPlacement
+        ? `The user already has parts on the 3D canvas (top rim at y=${topY.toFixed(2)}). Build ONLY the newly requested craft (do not duplicate the existing base/vase) and position it cleanly at y=${(topY + 0.3).toFixed(2)}..${(topY + 1.2).toFixed(2)} so it sits on/inside the existing model.`
+        : "Use exact anchor math from the system prompt so parts connect cleanly without floating.",
     ],
     outputSchema: {
       replyText: "string (friendly 1-2 sentence studio summary)",
@@ -1127,7 +1220,11 @@ export async function generateCraftSuggestions(input: SuggestInput): Promise<Sug
               }))
             : [{ item: input.material.name, quantity: "1 kit" }],
         modifications: Array.isArray(s.modifications) ? s.modifications.map(String) : ["Adjust scale or curvature"],
-        scenePatch: nodes.length > 0 ? nodes : fallbackNodes,
+        scenePatch: wantsPlacement
+          ? anchorIncomingNodes(existingNodes, nodes.length > 0 ? nodes : fallbackNodes)
+          : nodes.length > 0
+            ? nodes
+            : fallbackNodes,
         status: "pending",
       };
     });
@@ -1142,7 +1239,11 @@ export async function generateCraftSuggestions(input: SuggestInput): Promise<Sug
     };
   }
 
-  const fallback = buildFallbackSuggestions(input);
+  const fallback = buildFallbackSuggestions(input).map((card) =>
+    wantsPlacement
+      ? { ...card, scenePatch: anchorIncomingNodes(existingNodes, card.scenePatch) }
+      : card
+  );
   return {
     replyText: `CraftBox studio engine prepared ${fallback.length} ${input.material.name} concepts grounded in ${input.knowledge.length} craft knowledge rules.`,
     suggestions: fallback,
@@ -1152,12 +1253,15 @@ export async function generateCraftSuggestions(input: SuggestInput): Promise<Sug
 
 export async function generateCraftModification(input: ModifyInput): Promise<ModifyOutput> {
   const sys = buildSystemPrompt(input.material, input.knowledge);
+  const existing = input.currentNodes ?? [];
+  const { hasVessel, topY } = existing.length > 0 ? getSceneTopAnchor(existing) : { hasVessel: false, topY: 0 };
   const userPrompt = JSON.stringify({
     instruction: input.instruction,
     factors: input.factors,
     recentConversation: (input.history || []).slice(-4),
-    currentNodes: input.currentNodes,
-    task: "Modify the current 3D scene nodes according to the user's instruction while keeping physical craft constraints intact. Return JSON: { replyText, title, summary, steps, materialList, modifications, scenePatch }.",
+    currentNodes: existing,
+    vesselOrBaseTopY: existing.length > 0 ? Number(topY.toFixed(2)) : undefined,
+    task: `Modify the current 3D scene nodes according to the user's instruction while keeping physical craft constraints intact. CRITICAL: Keep ALL existing parts from currentNodes in scenePatch unless the user explicitly asks to remove or replace them. If the user asks to build/add a flower, topper, lid, handle, or decoration over/onto an existing ${hasVessel ? "vase/vessel" : "model"}, preserve every existing node and APPEND the new parts anchored cleanly above y=${topY.toFixed(2)}. Return JSON: { replyText, title, summary, steps, materialList, modifications, scenePatch }.`,
   });
 
   const ai = await callGeminiJson<{
@@ -1279,6 +1383,54 @@ export async function generateCraftModification(input: ModifyInput): Promise<Mod
   if (/curl|bend/.test(lower)) changeSummary.push("increased organic petal/wall bend");
   if (/twist|spiral/.test(lower)) changeSummary.push("added spiral twist");
   if (detectedColor) changeSummary.push(`recolored primary parts to ${detectedColor}`);
+
+  // Add full flower/topper over existing vessel or model without replacing it
+  const wantsFlowerAddition =
+    !/remove|replace/.test(lower) &&
+    !/more petal|extra petal|open petal|close petal/.test(lower) &&
+    /\b(flower|rose|lily|lotus|sunflower|blossom|bouquet|floral|plant)\b/.test(lower);
+
+  if (wantsFlowerAddition && baseNodes.length > 0) {
+    const petalColor =
+      detectedColor ??
+      (/rose/.test(lower) ? "#d9384a" : /sunflower/.test(lower) ? "#eab308" : "#f4a6b8");
+    const rawFlower = /rose/.test(lower)
+      ? createRoseNodes("#8e1c31", petalColor, "#5f8d6b")
+      : /lotus|sunflower/.test(lower)
+        ? buildLotusOrSunflowerNodes(petalColor, "#78350f", 10)
+        : createLilyNodes(petalColor, "#fffaf3");
+    const adaptedFlower = adaptNodesToCompatibleShapes(rawFlower, input.material);
+    const placedFlower = anchorIncomingNodes(modifiedNodes, adaptedFlower);
+    modifiedNodes = [...modifiedNodes, ...placedFlower];
+    changeSummary.push("placed sculpted flower bloom onto existing base/vase");
+  } else if (
+    !/remove|replace/.test(lower) &&
+    /\b(butterfly|star|bow|lid|topper|flame|candle)\b/.test(lower) &&
+    /\b(add|build|place|put|over|onto|top|on)\b/.test(lower) &&
+    baseNodes.length > 0
+  ) {
+    const rawTopper = /\bbutterfly\b/.test(lower)
+      ? buildButterflyNodes(detectedColor ?? "#f4a6b8", "#eab308")
+      : [
+          {
+            id: uid("topper"),
+            name: "Decorative Topper Accent",
+            kind: clampShape(/\bflame\b/.test(lower) ? "cone" : "sphere", input.material.compatibleShapes),
+            position: [0, 0.35, 0] as [number, number, number],
+            rotation: [0, 0, 0] as [number, number, number],
+            scale: [0.36, 0.42, 0.36] as [number, number, number],
+            color: detectedColor ?? input.material.defaultColor,
+            deformation: { bend: 0.1, taper: 0.2, twist: 0, extrudeDepth: 1 },
+            visible: true,
+          },
+        ];
+    const placedTopper = anchorIncomingNodes(
+      modifiedNodes,
+      adaptNodesToCompatibleShapes(rawTopper, input.material)
+    );
+    modifiedNodes = [...modifiedNodes, ...placedTopper];
+    changeSummary.push("placed decorative topper onto existing model");
+  }
 
   // Add requested structural elements
   if (/add.*petal|more petal|extra petal/.test(lower)) {
@@ -1499,8 +1651,15 @@ export async function generateGuidedBuildPlan(input: {
   material: MaterialDTO;
   knowledge: KnowledgeEntryDTO[];
   factors: StructuredCraftFactors;
+  currentNodes?: SceneNode[];
 }): Promise<GuidedBuildPlan> {
   const sys = buildSystemPrompt(input.material, input.knowledge);
+  const existingNodes = input.currentNodes ?? [];
+  const { hasVessel, topY } = existingNodes.length > 0 ? getSceneTopAnchor(existingNodes) : { hasVessel: false, topY: 0 };
+  const wantsOnTop =
+    existingNodes.length > 0 &&
+    (/\b(over|onto|on top|into|inside|add|place|put)\b/i.test(input.prompt) ||
+      (hasVessel && /\b(flower|rose|lily|lotus|sunflower|blossom|butterfly)\b/i.test(input.prompt)));
   const hasImage = Boolean(parseInlineImage(input.imageDataUrl));
   const cleanPrompt =
     input.prompt.trim() ||
@@ -1511,12 +1670,22 @@ export async function generateGuidedBuildPlan(input: {
   const userPrompt = JSON.stringify({
     goal: cleanPrompt,
     hasReferenceImage: hasImage,
+    existingCanvas:
+      existingNodes.length > 0
+        ? {
+            partCount: existingNodes.length,
+            hasVessel,
+            topAnchorY: Number(topY.toFixed(2)),
+          }
+        : undefined,
     factors: input.factors,
     instructions: [
       hasImage
         ? "Analyze the attached image carefully (object type, silhouette, symmetry, parts, colors, and craft style) and translate it into an accurate, detailed step-by-step 3D handicraft build plan."
         : "Analyze the user's craft goal and break it down into an accurate progressive step-by-step 3D build plan.",
-      "Provide exactly 4 progressive steps: Step 1 (Base/Stand/Stem) -> Step 2 (Primary Body/Core) -> Step 3 (Symmetrical Petals/Wings/Handles/Details) -> Step 4 (Trim/Foliage/Accents).",
+      wantsOnTop
+        ? `The user already built a ${hasVessel ? "vase/vessel" : "model"} on the canvas (rim at y=${topY.toFixed(2)}). Guide them step-by-step to add ONLY the new parts anchored onto y=${(topY + 0.28).toFixed(2)}..${(topY + 1.1).toFixed(2)} without rebuilding the existing vase.`
+        : "Provide exactly 4 progressive steps: Step 1 (Base/Stand/Stem) -> Step 2 (Primary Body/Core) -> Step 3 (Symmetrical Petals/Wings/Handles/Details) -> Step 4 (Trim/Foliage/Accents).",
       "Each step must include 2 to 5 concrete SceneNode[] parts in nodesToAdd (8 to 16 total connected parts across all 4 steps) using exact coordinates so parts connect cleanly onto the previous step's parts.",
     ],
     outputSchema: {
@@ -1606,8 +1775,12 @@ export async function generateGuidedBuildPlan(input: {
     material: input.material,
     knowledge: input.knowledge,
     factors: input.factors,
+    currentNodes: existingNodes,
   });
   const primary = fallbackCards[0];
+  const guidedNodes = wantsOnTop
+    ? anchorIncomingNodes(existingNodes, primary.scenePatch)
+    : primary.scenePatch;
 
   return {
     id: uid("guide"),
@@ -1619,7 +1792,7 @@ export async function generateGuidedBuildPlan(input: {
     materialSlug: input.material.slug,
     estimatedTime: input.material.slug === "paper" || input.material.slug === "fabric" ? "35–50 mins" : "45 mins + 24–48h curing",
     materialList: primary.materialList,
-    steps: partitionNodesIntoSteps(primary.scenePatch, input.material, primary.steps),
+    steps: partitionNodesIntoSteps(guidedNodes, input.material, primary.steps),
     source: "fallback",
   };
 }

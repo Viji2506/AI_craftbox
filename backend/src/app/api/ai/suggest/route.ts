@@ -18,6 +18,7 @@ const SuggestRequestSchema = z.object({
   intent: z.string().max(200).optional().default(""),
   variationSeed: z.number().int().min(0).max(100).optional().default(0),
   stream: z.boolean().optional().default(false),
+  currentNodes: z.array(z.any()).max(40).optional().default([]),
   projectId: z.string().optional(),
   history: z
     .array(z.object({ role: z.string(), content: z.string() }))
@@ -31,8 +32,18 @@ export async function POST(req: NextRequest) {
     const parsed = await parseJsonBody(req, SuggestRequestSchema, "Invalid AI suggestion request");
     if (parsed.errorResponse) return parsed.errorResponse;
 
-    const { prompt, materialSlug, occasion, style, intent, variationSeed, stream, projectId, history } =
-      parsed.data;
+    const {
+      prompt,
+      materialSlug,
+      occasion,
+      style,
+      intent,
+      variationSeed,
+      stream,
+      currentNodes,
+      projectId,
+      history,
+    } = parsed.data;
 
     const { material, knowledge, user, dbAvailable } = await loadMaterialContext(materialSlug);
     if (!material) {
@@ -52,6 +63,7 @@ export async function POST(req: NextRequest) {
       material,
       knowledge,
       factors: { material: materialSlug, occasion, style, intent },
+      currentNodes,
       variationSeed,
       history,
     });

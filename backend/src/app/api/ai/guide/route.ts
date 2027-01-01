@@ -71,6 +71,7 @@ export async function POST(req: NextRequest) {
       imageDataUrl: d.imageDataUrl,
       material,
       knowledge,
+      currentNodes: d.currentNodes as SceneNode[],
       factors: {
         material: d.materialSlug,
         occasion: d.occasion,
